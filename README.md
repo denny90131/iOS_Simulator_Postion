@@ -11,7 +11,7 @@
 ## 環境需求
 
 - Windows 10 / 11 或 macOS
-- Python 3.10 以上
+- Python 3.15.3（目前最新版；舊版有重大資安漏洞修補，請勿使用較舊版本）
 - iPhone（iOS 17 / 18.x）
 - USB 連接線
 - Windows 另外需要 Apple 的 USB 驅動程式：安裝 Microsoft Store 的 **Apple Devices**，或安裝 **iTunes**
@@ -45,7 +45,7 @@ cd iOS_Simulator_Postion
 
 ### Windows
 
-**空環境（還沒裝 Python）**：以系統管理員身分開啟 PowerShell，先跑一鍵安裝，它會透過 winget 裝 Python 3.12、安裝 `pymobiledevice3`，並檢查 Apple USB 驅動：
+**空環境（還沒裝 Python）**：以系統管理員身分開啟 PowerShell，先跑一鍵安裝，它會透過 winget 裝 Python 3.15.3（已裝舊版也會自動升級）、安裝 `pymobiledevice3`，並檢查 Apple USB 驅動：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install_windows.ps1
@@ -115,7 +115,7 @@ python -m pymobiledevice3 developer dvt simulate-location clear --rsd <IPv6位�
 | 錯誤訊息 | 原因 | 解決方法 |
 |---|---|---|
 | `Windows 需要系統管理員權限` | tunneld 建立 TUN 裝置需要高權限 | 以系統管理員身分重新開啟 PowerShell / 命令提示字元 |
-| 找不到 Python（Windows） | 未安裝 Python 或未加入 PATH | 安裝 Python 3.10+，並勾選「Add python.exe to PATH」 |
+| 找不到 Python（Windows） | 未安裝 Python 或未加入 PATH | 安裝 Python 3.15.3，並勾選「Add python.exe to PATH」 |
 | `Unable to connect to Tunneld` | tunneld 沒有執行 | 確認腳本是否正常啟動 tunneld |
 | `QuicProtocolNotSupportedError` | iOS 18.2+ 不支援 QUIC（WiFi） | 改用 USB 連線（腳本預設使用 USB） |
 | `DeveloperDiskImage already mounted` | 正常訊息，不影響使用 | 忽略即可 |

@@ -22,5 +22,5 @@ if %ERRORLEVEL%==0 (
 
 echo [錯誤] 找不到 Python。空環境請先以系統管理員身分執行一鍵安裝:
 echo        powershell -ExecutionPolicy Bypass -File .\install_windows.ps1
-echo        或手動安裝 Python 3.10+: https://www.python.org/downloads/windows/
+echo        或手動安裝 Python 3.15.3: https://www.python.org/downloads/windows/
 exit /b 1
