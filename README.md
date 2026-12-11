@@ -53,7 +53,19 @@ powershell -ExecutionPolicy Bypass -File .\install_windows.ps1
 
 > Apple USB 驅動（Apple Devices / iTunes）和 iPhone 的「信任此電腦」、開發者模式需要使用者本人操作，腳本會在缺少時提示，不會卡住等待。
 
-tunneld 需要建立 TUN 裝置，請先以**系統管理員身分**開啟 PowerShell 或命令提示字元，再執行：
+tunneld 需要建立 TUN 裝置，請先以**系統管理員身分**開啟 PowerShell 或命令提示字元，再執行。
+
+**直接輸入地址 / 地點名稱**（自動轉成經緯度後修改定位）：
+
+```bat
+simulate_location.bat 台北101
+simulate_location.bat --address "台南市中西區中正路1號"
+simulate_location.bat
+```
+
+不帶參數會進入互動模式，請你輸入地址；查無此地點時會提示並請你重新輸入，不會直接結束。解析結果會印出完整地點名稱與經緯度，方便確認有沒有找錯地方。台灣門牌地址查不到精確門牌時，會退而使用路段位置並標示「近似位置」。
+
+**輸入經緯度**（原本的方式）：
 
 ```bat
 simulate_location.bat 22.98667112038 120.233674915616
@@ -68,6 +80,7 @@ py simulate_location.py 22.98667112038 120.233674915616
 ### macOS
 
 ```bash
+python3 simulate_location.py 台北101
 python3 simulate_location.py 22.98667112038 120.233674915616
 ```
 
@@ -102,11 +115,12 @@ python -m pymobiledevice3 developer dvt simulate-location clear --rsd <IPv6位�
 
 ## 腳本執行流程
 
-1. 檢查 Python 與 `pymobiledevice3`，缺少時自動安裝
-2. 在背景啟動 `tunneld`，建立 USB 通道（Windows 需系統管理員權限，macOS 透過 `sudo`）
-3. 自動輪詢並擷取 **RSD IPv6 位址與 Port**（最長等待 30 秒，可用 `--timeout` 調整）
-4. 自動帶入 `simulate-location set` 指令，設定模擬位置
-5. 按下 `Enter` 結束時自動關閉 tunneld，避免殘留背景程序
+1. 若輸入的是地址，先透過 OpenStreetMap Nominatim（備援 Photon）轉成經緯度；查無地點會請使用者重新輸入
+2. 檢查 Python 與 `pymobiledevice3`，缺少時自動安裝
+3. 在背景啟動 `tunneld`，建立 USB 通道（Windows 需系統管理員權限，macOS 透過 `sudo`）
+4. 自動輪詢並擷取 **RSD IPv6 位址與 Port**（最長等待 30 秒，可用 `--timeout` 調整）
+5. 自動帶入 `simulate-location set` 指令，設定模擬位置
+6. 按下 `Enter` 結束時自動關閉 tunneld，避免殘留背景程序
 
 ---
 
@@ -121,6 +135,7 @@ python -m pymobiledevice3 developer dvt simulate-location clear --rsd <IPv6位�
 | `DeveloperDiskImage already mounted` | 正常訊息，不影響使用 | 忽略即可 |
 | `Waiting user pairing consent` | iPhone 尚未授權此電腦 | 手機畫面點選「信任」 |
 | `Failed to start service` | CoreDevice 服務卡死 | 重新開機 iPhone，再重新執行腳本 |
+| 查無此地點 | 地址太模糊或拼寫錯誤 | 加上縣市重新輸入，例如「台南市中西區中正路1號」；互動模式會自動請你重輸 |
 | 抓不到 RSD 位址（逾時） | iPhone 未連接 USB 或未信任；Windows 也可能是缺 USB 驅動 | 確認 USB 連線與信任狀態；Windows 請安裝 Apple Devices / iTunes 後重試 |
 
 ---

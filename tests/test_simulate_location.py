@@ -42,11 +42,53 @@ class ValidateCoordinatesTest(unittest.TestCase):
 
 
 class CliTest(unittest.TestCase):
-    def test_missing_coordinates_returns_usage_error(self):
-        self.assertEqual(module.main([]), 2)
-
     def test_invalid_coordinates_returns_usage_error(self):
         self.assertEqual(module.main(["999", "120"]), 2)
+
+
+class GeocodeTest(unittest.TestCase):
+    def setUp(self):
+        self.orig_nominatim = module._geocode_nominatim
+        self.orig_photon = module._geocode_photon
+
+    def tearDown(self):
+        module._geocode_nominatim = self.orig_nominatim
+        module._geocode_photon = self.orig_photon
+
+    def test_parse_coordinate_pair(self):
+        self.assertEqual(module.parse_coordinate_pair("22.98667,120.23367"),
+                         (22.98667, 120.23367))
+        self.assertEqual(module.parse_coordinate_pair("22.98667 120.23367"),
+                         (22.98667, 120.23367))
+        self.assertIsNone(module.parse_coordinate_pair("台北101"))
+
+    def test_query_variants_add_taiwan_and_strip_house_number(self):
+        variants = module._query_variants("台北市信義區信義路五段7號")
+        self.assertEqual(variants[0], ("台北市信義區信義路五段7號", False, True))
+        self.assertIn(("台北市信義區信義路五段", True, True), variants)
+
+    def test_geocode_address_found(self):
+        module._geocode_nominatim = lambda q, countrycodes=None: (25.0338, 121.5645, "台北101, 臺灣")
+        lat, lon, name = module.geocode_address("台北101")
+        self.assertEqual((lat, lon), (25.0338, 121.5645))
+        self.assertIn("台北101", name)
+
+    def test_geocode_address_not_found(self):
+        module._geocode_nominatim = lambda q, countrycodes=None: None
+        module._geocode_photon = lambda q, taiwan_only=False: None
+        with self.assertRaises(module.GeocodeNotFound):
+            module.geocode_address("不存在的地方")
+
+    def test_prompt_reasks_when_not_found(self):
+        module._geocode_nominatim = lambda q, countrycodes=None: None
+        module._geocode_photon = lambda q, taiwan_only=False: None
+        answers = iter(["不存在的地方", "22.98667,120.23367"])
+        result = module.prompt_for_location(input_fn=lambda prompt="": next(answers))
+        self.assertEqual(result, (22.98667, 120.23367, None))
+
+    def test_prompt_quit(self):
+        result = module.prompt_for_location(input_fn=lambda prompt="": "q")
+        self.assertIsNone(result)
 
 
 if __name__ == "__main__":

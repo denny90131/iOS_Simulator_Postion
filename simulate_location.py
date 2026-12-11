@@ -8,6 +8,11 @@
               simulate_location.bat <緯度> <經度>
     macOS:    python3 simulate_location.py <緯度> <經度>
 
+    也可以直接輸入地址 / 地點名稱，程式會自動轉成經緯度後修改定位:
+              py simulate_location.py "台北101"
+              py simulate_location.py --address "台南市中西區中正路1號"
+              py simulate_location.py            （互動模式，查無地點會請你重新輸入）
+
 清除模擬位置:
     py simulate_location.py --clear
 
@@ -19,14 +24,17 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import json
 import os
 import re
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
+import urllib.request
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 
 _RSD_PATTERNS = (
     # tunneld log: "... Created tunnel ... rsd fd7b:e5b:6f53::1 64337 ..."
@@ -54,6 +62,232 @@ def validate_coordinates(lat: float, lon: float) -> None:
         raise ValueError(f"緯度必須介於 -90 與 90 之間，收到: {lat}")
     if not -180.0 <= lon <= 180.0:
         raise ValueError(f"經度必須介於 -180 與 180 之間，收到: {lon}")
+
+
+# --- 地址轉經緯度（geocoding）---
+# 使用 OpenStreetMap Nominatim（免 API key），查不到時改用 Photon 備援。
+# 先查台灣範圍，避免同名地點被國外結果搶先；台灣查不到才查全球。
+# 依 Nominatim 使用政策：每次查詢間隔至少 1 秒，並附上可辨識的 User-Agent。
+
+_USER_AGENT = f"iOS-Simulator-Position/{__version__} (github.com/denny90131/iOS_Simulator_Postion)"
+_last_geocode_at = 0.0
+
+
+class GeocodeNotFound(Exception):
+    """查無此地點。"""
+
+
+def _geocode_request(url: str) -> object:
+    global _last_geocode_at
+    wait = 1.0 - (time.monotonic() - _last_geocode_at)
+    if wait > 0:
+        time.sleep(wait)
+    request = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
+    try:
+        for attempt in (1, 2):
+            try:
+                with urllib.request.urlopen(request, timeout=15) as response:
+                    return json.loads(response.read().decode("utf-8"))
+            except (TimeoutError, OSError):
+                if attempt == 2:
+                    raise
+                time.sleep(2)
+    finally:
+        _last_geocode_at = time.monotonic()
+
+
+def _normalize_name(text: str) -> str:
+    text = text.replace("臺", "台").lower()
+    return re.sub(r"[\s,，、·・\-()（）]", "", text)
+
+
+def _is_relevant(query: str, candidate: str) -> bool:
+    """避免模糊搜尋把同名 / 近音地點找錯（例如二結車站找到二水、葫洲站找到湖州站）。"""
+    core = _normalize_name(re.sub(r"[(（].*?[)）]", "", query))
+    cand = _normalize_name(candidate)
+    if not core or not cand:
+        return False
+    variants = {core}
+    for suffix in ("車站", "捷運站", "站"):
+        if core.endswith(suffix) and len(core) > len(suffix):
+            variants.add(core[: -len(suffix)])
+    # 只比對候選地點名稱本身，避免地址欄位裡的路名造成誤判
+    # （例如吉安車站誤判成吉安路上的干城車站）
+    cand_name = _normalize_name(re.split(r"[,，]", candidate)[0])
+    if any(v in cand_name for v in variants):
+        return True
+    if len(cand_name) >= 3 and cand_name in core:
+        return True
+    # 地址查詢：候選結果包含同一條路 / 街即可（門牌可能查不到精確位置）
+    road = re.search(r"([\u4e00-\u9fff]{2}(?:路|街|大道)(?:[一二三四五六七八九十]+段)?)", query)
+    if road and _normalize_name(road.group(1)) in cand:
+        return True
+    return False
+
+
+def _geocode_nominatim(query: str, countrycodes: str | None = None) -> tuple[float, float, str] | None:
+    params_dict = {
+        "q": query,
+        "format": "jsonv2",
+        "limit": 5,
+        "accept-language": "zh-TW",
+    }
+    if countrycodes:
+        params_dict["countrycodes"] = countrycodes
+    params = urllib.parse.urlencode(params_dict)
+    data = _geocode_request(f"https://nominatim.openstreetmap.org/search?{params}")
+    for hit in data or []:
+        display_name = hit.get("display_name", query)
+        if _is_relevant(query, display_name):
+            return float(hit["lat"]), float(hit["lon"]), display_name
+    return None
+
+
+def _geocode_photon(query: str, taiwan_only: bool = False) -> tuple[float, float, str] | None:
+    params_dict = {"q": query, "limit": 5, "lang": "default"}
+    if taiwan_only:
+        params_dict["bbox"] = "118.0,21.5,122.5,26.5"
+    params = urllib.parse.urlencode(params_dict)
+    data = _geocode_request(f"https://photon.komoot.io/api/?{params}")
+    for feature in (data or {}).get("features") or []:
+        props = feature.get("properties", {})
+        if taiwan_only and props.get("countrycode") not in (None, "TW"):
+            continue
+        name = ", ".join(
+            str(props[k])
+            for k in ("name", "street", "district", "city", "county", "state", "country")
+            if props.get(k)
+        )
+        if not _is_relevant(query, name):
+            continue
+        lon, lat = feature["geometry"]["coordinates"]
+        return float(lat), float(lon), name or query
+    return None
+
+
+def _query_variants(address: str) -> list[tuple[str, bool, bool]]:
+    """產生查詢變體 [(查詢字串, 是否為近似地址, 是否只查台灣)]，由精確到模糊。
+
+    台灣門牌地址在 OpenStreetMap 覆蓋率不高，查不到精確門牌時，
+    退而查到路 / 街區層級（近似位置），並在結果標示。
+    """
+    query = address.strip()
+    variants: list[tuple[str, bool, bool]] = []
+    has_taiwan = any(k in query for k in ("台灣", "臺灣", "Taiwan"))
+    has_cjk = bool(re.search(r"[\u4e00-\u9fff]", query))
+    if has_cjk and not has_taiwan:
+        # countrycodes=tw 限制只查台灣，避免同名地點跑到中國 / 香港
+        variants.append((query, False, True))
+    variants.append((query, False, False))
+    # 去掉門牌號碼: 台北市信義區信義路五段7號 -> 台北市信義區信義路五段
+    stripped = re.sub(r"(\d+巷)?(\d+弄)?\d+(之\d+)?號.*$", "", query).strip(" ,，")
+    if stripped and stripped != query:
+        if has_cjk and not has_taiwan:
+            variants.append((stripped, True, True))
+        variants.append((stripped, True, False))
+    seen: set[tuple[str, bool]] = set()
+    unique = []
+    for text, approx, taiwan_only in variants:
+        key = (text, taiwan_only)
+        if key not in seen:
+            seen.add(key)
+            unique.append((text, approx, taiwan_only))
+    return unique
+
+
+def geocode_address(address: str) -> tuple[float, float, str]:
+    """把地址 / 地點名稱轉成 (緯度, 經度, 完整地點名稱)。
+
+    查無此地點時 raise GeocodeNotFound。
+    """
+    query = address.strip()
+    if not query:
+        raise GeocodeNotFound("地址是空的")
+    variants = _query_variants(query)
+
+    def try_nominatim(text: str, approx: bool, taiwan_only: bool):
+        try:
+            result = _geocode_nominatim(
+                text, countrycodes="tw" if taiwan_only else None
+            )
+        except (OSError, ValueError, KeyError, IndexError):
+            return None
+        if result is None:
+            return None
+        lat, lon, display_name = result
+        validate_coordinates(lat, lon)
+        if approx:
+            display_name += "（近似位置：查無精確門牌，以路段位置估計）"
+        return lat, lon, display_name
+
+    def try_photon(taiwan_only: bool):
+        try:
+            result = _geocode_photon(query, taiwan_only=taiwan_only)
+        except (OSError, ValueError, KeyError, IndexError):
+            return None
+        if result is None:
+            return None
+        lat, lon, display_name = result
+        validate_coordinates(lat, lon)
+        return lat, lon, display_name
+
+    # 先查台灣（Nominatim + Photon），避免同名地點被國外結果搶先；
+    # 台灣查不到才查全球（例如輸入國外地點）。
+    for taiwan_only in (True, False):
+        for text, approx, variant_taiwan_only in variants:
+            if variant_taiwan_only != taiwan_only:
+                continue
+            result = try_nominatim(text, approx, taiwan_only)
+            if result is not None:
+                return result
+        result = try_photon(taiwan_only)
+        if result is not None:
+            return result
+    raise GeocodeNotFound(f"查無此地點: {query}")
+
+
+_COORD_PAIR = re.compile(
+    r"^\s*(-?\d+(?:\.\d+)?)\s*[,，\s]\s*(-?\d+(?:\.\d+)?)\s*$"
+)
+
+
+def parse_coordinate_pair(text: str) -> tuple[float, float] | None:
+    """解析 '緯度,經度' 或 '緯度 經度'，不是座標格式回傳 None。"""
+    match = _COORD_PAIR.match(text)
+    if not match:
+        return None
+    lat, lon = float(match.group(1)), float(match.group(2))
+    validate_coordinates(lat, lon)
+    return lat, lon
+
+
+def resolve_location(text: str) -> tuple[float, float, str | None]:
+    """輸入文字 -> (緯度, 經度, 地點名稱或 None)。座標直接用，地址自動轉換。"""
+    pair = parse_coordinate_pair(text)
+    if pair is not None:
+        return pair[0], pair[1], None
+    lat, lon, display_name = geocode_address(text)
+    return lat, lon, display_name
+
+
+def prompt_for_location(input_fn=input) -> tuple[float, float, str | None] | None:
+    """互動輸入地址 / 座標；查無地點就請使用者重新輸入，輸入 q 取消。"""
+    while True:
+        try:
+            text = input_fn("請輸入地址 / 地點名稱（或緯度,經度），輸入 q 取消: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            return None
+        if not text:
+            continue
+        if text.lower() in ("q", "quit", "exit"):
+            return None
+        try:
+            return resolve_location(text)
+        except GeocodeNotFound:
+            print(f"❌ 查無此地點「{text}」，請確認地址後重新輸入。")
+            print("   小提示: 加上縣市會比較好找，例如「台南市中西區中正路1號」。")
+        except ValueError as exc:
+            print(f"❌ {exc}，請重新輸入。")
 
 
 def is_windows() -> bool:
@@ -154,8 +388,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="iOS 17+ 模擬 GPS 位置（Windows / macOS / Linux）"
     )
-    parser.add_argument("latitude", nargs="?", type=float, help="緯度，例如 22.98667")
-    parser.add_argument("longitude", nargs="?", type=float, help="經度，例如 120.23367")
+    parser.add_argument("target", nargs="*",
+                        help="緯度 經度，或地址 / 地點名稱（例如 台北101）；不填進入互動模式")
+    parser.add_argument("--address", help="地址 / 地點名稱，自動轉成經緯度")
     parser.add_argument("--clear", action="store_true", help="清除模擬位置")
     parser.add_argument("--timeout", type=int, default=30,
                         help="等待 USB tunnel 建立的秒數（預設 30）")
@@ -168,17 +403,37 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
 
+    latitude: float | None = None
+    longitude: float | None = None
     if not args.clear:
-        if args.latitude is None or args.longitude is None:
-            print("用法: simulate_location.py <緯度> <經度>")
-            print("範例: simulate_location.py 22.98667112038 120.233674915616")
-            print("清除: simulate_location.py --clear")
-            return 2
-        try:
-            validate_coordinates(args.latitude, args.longitude)
-        except ValueError as exc:
-            print(f"❌ {exc}")
-            return 2
+        target = args.address or " ".join(args.target).strip()
+        if target:
+            try:
+                latitude, longitude, display_name = resolve_location(target)
+            except GeocodeNotFound:
+                print(f"❌ 查無此地點「{target}」。")
+                if not sys.stdin.isatty():
+                    return 2
+                resolved = prompt_for_location()
+                if resolved is None:
+                    print("已取消")
+                    return 130
+                latitude, longitude, display_name = resolved
+            except ValueError as exc:
+                print(f"❌ {exc}")
+                return 2
+            if display_name:
+                print(f"🔎 地址解析: {display_name}")
+                print(f"   -> 緯度 {latitude}, 經度 {longitude}")
+        else:
+            resolved = prompt_for_location()
+            if resolved is None:
+                print("已取消")
+                return 130
+            latitude, longitude, display_name = resolved
+            if display_name:
+                print(f"🔎 地址解析: {display_name}")
+                print(f"   -> 緯度 {latitude}, 經度 {longitude}")
 
     print("🔍 正在檢查環境...")
     print(f"✅ Python {sys.version.split()[0]}（{sys.platform}）")
@@ -194,8 +449,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if not args.clear:
         print("🚀 準備將設備位置修改為：")
-        print(f"   Latitude : {args.latitude}")
-        print(f"   Longitude: {args.longitude}")
+        print(f"   Latitude : {latitude}")
+        print(f"   Longitude: {longitude}")
         print()
 
     log_fd, log_path = tempfile.mkstemp(prefix="tunneld_log_", suffix=".txt")
@@ -237,14 +492,14 @@ def main(argv: list[str] | None = None) -> int:
             return code
 
         print("📍 設定模擬位置...")
-        code = run_simulate_location("set", addr, port, args.latitude, args.longitude)
+        code = run_simulate_location("set", addr, port, latitude, longitude)
         if code != 0:
             print("❌ 模擬位置設定失敗")
             return code
 
         print("\n✅ 模擬位置設定完成")
-        print(f"📍 Latitude : {args.latitude}")
-        print(f"📍 Longitude: {args.longitude}")
+        print(f"📍 Latitude : {latitude}")
+        print(f"📍 Longitude: {longitude}")
         print("\n若要清除模擬位置：")
         print(f"{sys.executable} -m pymobiledevice3 developer dvt "
               f"simulate-location clear --rsd {addr} {port}")

@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.2.0
+
+- 新增地址輸入：直接輸入地址 / 地點名稱（或 `--address`），自動轉成經緯度後修改定位
+- 不帶參數進入互動模式；查無此地點時提示並請使用者重新輸入，不會直接結束
+- 地址解析使用 OpenStreetMap Nominatim（備援 Photon），免 API key；台灣地址自動加上「台灣」提高命中率，門牌查不到時退而使用路段近似位置並標示
+- 新增地址解析、座標格式與重新輸入流程的單元測試
+
 ## v1.1.0
 
 - 新增 Windows 支援：跨平台 `simulate_location.py` 與 Windows 啟動器 `simulate_location.bat`
