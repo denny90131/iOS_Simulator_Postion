@@ -20,7 +20,7 @@ if %ERRORLEVEL%==0 (
     exit /b %ERRORLEVEL%
 )
 
-echo [錯誤] 找不到 Python，請先安裝 Python 3.10 以上版本:
-echo        https://www.python.org/downloads/windows/
-echo        安裝時請勾選 "Add python.exe to PATH"
+echo [錯誤] 找不到 Python。空環境請先以系統管理員身分執行一鍵安裝:
+echo        powershell -ExecutionPolicy Bypass -File .\install_windows.ps1
+echo        或手動安裝 Python 3.10+: https://www.python.org/downloads/windows/
 exit /b 1

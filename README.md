@@ -45,6 +45,14 @@ cd iOS_Simulator_Postion
 
 ### Windows
 
+**空環境（還沒裝 Python）**：以系統管理員身分開啟 PowerShell，先跑一鍵安裝，它會透過 winget 裝 Python 3.12、安裝 `pymobiledevice3`，並檢查 Apple USB 驅動：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install_windows.ps1
+```
+
+> Apple USB 驅動（Apple Devices / iTunes）和 iPhone 的「信任此電腦」、開發者模式需要使用者本人操作，腳本會在缺少時提示，不會卡住等待。
+
 tunneld 需要建立 TUN 裝置，請先以**系統管理員身分**開啟 PowerShell 或命令提示字元，再執行：
 
 ```bat

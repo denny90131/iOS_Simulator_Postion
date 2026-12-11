@@ -78,10 +78,15 @@ def ensure_pymobiledevice3(auto_install: bool = True) -> bool:
     if not auto_install:
         print("❌ 找不到 pymobiledevice3，請先執行: pip install pymobiledevice3")
         return False
-    print("⚠️ 未偵測到 pymobiledevice3，正在安裝...")
-    result = subprocess.run(
-        [sys.executable, "-m", "pip", "install", "--user", "pymobiledevice3"]
-    )
+    print("⚠️ 未偵測到 pymobiledevice3，正在安裝（首次安裝可能需要幾分鐘）...")
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "pip", "install", "--user", "pymobiledevice3"],
+            timeout=600,
+        )
+    except subprocess.TimeoutExpired:
+        print("❌ pymobiledevice3 安裝逾時，請確認網路後手動執行: pip install pymobiledevice3")
+        return False
     if result.returncode != 0 or importlib.util.find_spec("pymobiledevice3") is None:
         print("❌ pymobiledevice3 安裝失敗，請手動執行: pip install pymobiledevice3")
         return False
