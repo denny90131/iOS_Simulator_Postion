@@ -1,0 +1,12 @@
+﻿本安裝檔包含下列第三方軟體，各自依其授權條款散布：
+
+- Python（Python Software Foundation License）
+  https://www.python.org/ ，授權全文見 python\LICENSE.txt
+
+- pymobiledevice3（GPL-3.0-or-later）
+  https://github.com/doronz88/pymobiledevice3
+  以未修改的 Python 原始碼形式附於 python\Lib\site-packages\pymobiledevice3，
+  授權全文見同一目錄下的 pymobiledevice3-*.dist-info
+
+- 其他 Python 套件
+  授權資訊見 python\Lib\site-packages 下各套件的 *.dist-info
