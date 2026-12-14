@@ -1,9 +1,10 @@
 @echo off
 chcp 65001 >nul
-rem iOS GPS 模擬位置 - Windows 啟動器
-rem 用法: simulate_location.bat <緯度> <經度>
-rem 清除: simulate_location.bat --clear
-rem 注意: 請以系統管理員身分執行 PowerShell / 命令提示字元
+rem iOS GPS location simulator - Windows launcher
+rem Usage: simulate_location.bat LATITUDE LONGITUDE  (or an address / place name)
+rem Clear: simulate_location.bat --clear
+rem Run from an elevated (Administrator) PowerShell / Command Prompt.
+rem Keep this file ASCII-only: cmd misparses UTF-8 text when started under code page 950.
 
 setlocal
 set "SCRIPT_DIR=%~dp0"
@@ -20,7 +21,7 @@ if %ERRORLEVEL%==0 (
     exit /b %ERRORLEVEL%
 )
 
-echo [錯誤] 找不到 Python。空環境請先以系統管理員身分執行一鍵安裝:
+echo [ERROR] Python not found. Run the installer first from an elevated PowerShell:
 echo        powershell -ExecutionPolicy Bypass -File .\install_windows.ps1
-echo        或手動安裝 Python 3.15.3: https://www.python.org/downloads/windows/
+echo        or install Python 3.15.3 manually: https://www.python.org/downloads/windows/
 exit /b 1
