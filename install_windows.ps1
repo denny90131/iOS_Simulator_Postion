@@ -1,4 +1,4 @@
-# iOS GPS 模擬位置 - Windows 空環境一鍵安裝
+﻿# iOS GPS 模擬位置 - Windows 空環境一鍵安裝
 # 用法（以系統管理員身分開啟 PowerShell）:
 #   powershell -ExecutionPolicy Bypass -File .\install_windows.ps1
 #
@@ -49,6 +49,20 @@ function Update-Path {
                 [Environment]::GetEnvironmentVariable("Path", "User")
 }
 
+function Install-PythonFromWeb {
+    $installer = Join-Path $env:TEMP "python-$RequiredPython-amd64.exe"
+    $ProgressPreference = "SilentlyContinue"
+    Invoke-WebRequest "https://www.python.org/ftp/python/$RequiredPython/python-$RequiredPython-amd64.exe" `
+        -OutFile $installer -UseBasicParsing
+    $signature = Get-AuthenticodeSignature $installer
+    if ($signature.Status -ne "Valid" -or
+        $signature.SignerCertificate.Subject -notmatch "O=Python Software Foundation") {
+        throw "Python 安裝檔的數位簽章無效，已停止安裝。"
+    }
+    $process = Start-Process $installer -ArgumentList "/passive", "PrependPath=1" -Wait -PassThru
+    $global:LASTEXITCODE = $process.ExitCode
+}
+
 $python = Get-PythonCommand
 $pythonVersion = Get-PythonVersion $python
 
@@ -63,13 +77,12 @@ if (-not $python -or -not $pythonVersion -or $pythonVersion -lt $RequiredPython)
         Write-Host "       安裝時勾選 'Add python.exe to PATH'，完成後重新執行本腳本。"
         exit 1
     }
-    # 先指定精確版本 3.15.3；winget 來源若尚未同步該版本，改裝 3.15 系列最新版
+    # 先指定精確版本 3.15.3；winget 來源若尚未同步該版本，改從 python.org 下載官方安裝檔
     winget install -e --id Python.Python.3.15 --version 3.15.3 --source winget `
         --accept-package-agreements --accept-source-agreements
     if ($LASTEXITCODE -ne 0) {
-        Write-Host "[提示] winget 尚無 3.15.3，改安裝 Python 3.15 系列最新版..."
-        winget install -e --id Python.Python.3.15 --source winget `
-            --accept-package-agreements --accept-source-agreements
+        Write-Host "[提示] winget 尚無 $RequiredPython，改從 python.org 下載官方安裝檔..."
+        Install-PythonFromWeb
     }
     if ($LASTEXITCODE -ne 0) {
         Write-Host "[錯誤] Python 安裝失敗，請手動安裝 Python $RequiredPython 後重新執行本腳本。" -ForegroundColor Red
@@ -100,8 +113,9 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 $appleService = Get-Service -Name "Apple Mobile Device Service" -ErrorAction SilentlyContinue
-if ($appleService) {
-    Write-Host "已偵測到 Apple Mobile Device Service（USB 驅動正常）。"
+$appleDevices = Get-AppxPackage AppleInc.AppleDevices
+if ($appleService -or $appleDevices) {
+    Write-Host "已偵測到 Apple Devices / iTunes。"
 } else {
     Write-Host "[提醒] 未偵測到 Apple USB 驅動。請從 Microsoft Store 安裝 'Apple Devices'，" -ForegroundColor Yellow
     Write-Host "       或安裝 iTunes，否則電腦抓不到 iPhone，tunnel 會逾時失敗。"
