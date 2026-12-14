@@ -31,6 +31,8 @@ py -m pip install --disable-pip-version-check --quiet --no-compile --no-deps `
     --target "$app\python\Lib\site-packages" --platform win_amd64 --implementation cp `
     --python-version $tag --only-binary=:all: -r "$PSScriptRoot\requirements-lock.txt"
 if ($LASTEXITCODE -ne 0) { throw "相依套件下載失敗。" }
+# pip 產生的命令列捷徑用不到，且內含打包電腦的使用者路徑，不可散布
+Remove-Item "$app\python\Lib\site-packages\bin" -Recurse -Force
 $pth = "python$($tag -replace '\.', '')"
 Set-Content "$app\python\$pth._pth" -Encoding ascii -Value "$pth.zip", ".", "Lib\site-packages", "import site"
 
