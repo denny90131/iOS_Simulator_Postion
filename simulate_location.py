@@ -16,8 +16,8 @@
 清除模擬位置:
     py simulate_location.py --clear
 
-注意: tunneld 需要建立 TUN 裝置，Windows 請以系統管理員身分執行
-PowerShell / 命令提示字元；macOS / Linux 會自動透過 sudo 啟動。
+注意: Windows 以一般權限執行即可（iOS 17.4 以上）；iOS 17.0 ~ 17.3 需以
+系統管理員身分執行，改由 tunneld 建立通道。macOS / Linux 會自動透過 sudo 啟動。
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ import importlib.util
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -34,7 +35,7 @@ import time
 import urllib.parse
 import urllib.request
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 
 _RSD_PATTERNS = (
     # tunneld log: "... Created tunnel ... rsd fd7b:e5b:6f53::1 64337 ..."
@@ -328,6 +329,144 @@ def ensure_pymobiledevice3(auto_install: bool = True) -> bool:
     return True
 
 
+# --- Windows 連線前檢查 ---
+# 依序確認 Apple 連線服務、手機連線、信任與開發者模式，缺哪一項就提示哪一項並等待，
+# 避免使用者只看到「無法取得 RSD 位址」而不知道卡在哪裡。
+
+_APPLE_DEVICES_STORE_ID = "9NP83LWLPZ9K"
+_USBMUXD_ADDRESS = ("127.0.0.1", 27015)
+_POLL_SECONDS = 2
+
+
+def run_pmd3(*args: str, timeout: int = 60) -> subprocess.CompletedProcess:
+    """執行 pymobiledevice3 子指令並擷取輸出；逾時視為失敗。"""
+    cmd = [sys.executable, "-m", "pymobiledevice3", *args]
+    env = {**os.environ, "PYTHONUTF8": "1"}
+    try:
+        return subprocess.run(cmd, capture_output=True, encoding="utf-8",
+                              errors="replace", timeout=timeout, env=env,
+                              stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(cmd, 1, "", "逾時")
+
+
+def wait_until(check, timeout: int) -> bool:
+    """重複執行 check 直到成立或逾時，至少檢查一次。"""
+    deadline = time.monotonic() + timeout
+    while True:
+        if check():
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(_POLL_SECONDS)
+
+
+def is_usbmuxd_running() -> bool:
+    try:
+        with socket.create_connection(_USBMUXD_ADDRESS, timeout=1):
+            return True
+    except OSError:
+        return False
+
+
+def find_apple_devices() -> str | None:
+    """回傳 Apple Devices 的套件系列名稱，未安裝回傳 None。"""
+    result = subprocess.run(
+        ["powershell", "-NoProfile", "-Command",
+         "(Get-AppxPackage AppleInc.AppleDevices).PackageFamilyName"],
+        capture_output=True, encoding="utf-8", errors="replace",
+    )
+    return result.stdout.strip() or None
+
+
+def install_apple_devices() -> None:
+    """經使用者同意後安裝 Apple Devices；winget 無法使用時改開啟 Microsoft Store。"""
+    print("⚠️ 尚未安裝 Apple Devices（Apple 官方程式，電腦需要它才能連接 iPhone）。")
+    try:
+        answer = input("要現在安裝嗎？[Y/n]: ").strip().lower()
+    except EOFError:
+        answer = "n"
+    if answer not in ("", "y", "yes"):
+        return
+    try:
+        code = subprocess.run(["winget", "install", "--id", _APPLE_DEVICES_STORE_ID,
+                               "--source", "msstore"]).returncode
+    except OSError:
+        code = 1
+    if code != 0:
+        print("   無法自動安裝，已為你開啟 Microsoft Store，請按「取得」安裝 Apple Devices。")
+        os.startfile(f"ms-windows-store://pdp/?productid={_APPLE_DEVICES_STORE_ID}")
+        print("   安裝期間請勿關閉本視窗，安裝完成後會自動繼續。")
+        wait_until(lambda: find_apple_devices() is not None, 600)
+
+
+def ensure_usbmuxd() -> bool:
+    if is_usbmuxd_running():
+        return True
+    family = find_apple_devices()
+    if family is None:
+        install_apple_devices()
+        family = find_apple_devices()
+        if family is None:
+            print("❌ 找不到 Apple Devices，請從 Microsoft Store 安裝後再執行一次。")
+            return False
+    print("📱 正在開啟 Apple Devices（使用期間請勿結束它）...")
+    os.startfile(f"shell:AppsFolder\\{family}!App")
+    if wait_until(is_usbmuxd_running, 60):
+        return True
+    print("❌ Apple Devices 沒有正常啟動，請手動開啟它，或重新啟動電腦後再試。")
+    return False
+
+
+def is_iphone_connected() -> bool:
+    try:
+        devices = json.loads(run_pmd3("usbmux", "list").stdout)
+    except ValueError:
+        return False
+    return any(d.get("ConnectionType") == "USB" for d in devices)
+
+
+def developer_mode_status() -> bool | None:
+    """True / False 為開發者模式狀態；None 表示讀不到（通常是尚未信任或螢幕鎖定）。"""
+    return {"true": True, "false": False}.get(
+        run_pmd3("amfi", "developer-mode-status").stdout.strip().lower()
+    )
+
+
+def ensure_iphone_ready(timeout: int = 180) -> bool:
+    if not ensure_usbmuxd():
+        return False
+    print("✅ Apple 連線服務正常")
+
+    if not is_iphone_connected():
+        print("👉 請用 USB 線接上 iPhone 並解鎖螢幕。")
+        print("   已經接上的話，請拔掉重新接一次（第一次使用通常需要）。等待中...")
+        if not wait_until(is_iphone_connected, timeout):
+            print("❌ 還是找不到 iPhone。請改接電腦本身的 USB 孔、換一條傳輸線，")
+            print("   或重新啟動電腦後再試一次。")
+            return False
+    print("✅ 已連接 iPhone")
+
+    status = developer_mode_status()
+    if status is None:
+        print("👉 請解鎖 iPhone，在「信任這部電腦？」點選「信任」並輸入密碼。等待中...")
+        if not wait_until(lambda: developer_mode_status() is not None, timeout):
+            print("❌ iPhone 尚未信任這部電腦。請拔掉重新接上，點選「信任」後再試一次。")
+            return False
+        status = developer_mode_status()
+    print("✅ iPhone 已信任這部電腦")
+
+    if not status:
+        run_pmd3("amfi", "reveal-developer-mode")
+        print("❌ iPhone 尚未開啟開發者模式，請在 iPhone 上操作：")
+        print("   1. 設定 → 隱私權與安全性 → 最下方「開發者模式」→ 開啟")
+        print("   2. 依畫面重新開機，開機解鎖後點選「開啟」並輸入密碼")
+        print("   完成後再執行一次本程式。")
+        return False
+    print("✅ 開發者模式已開啟")
+    return True
+
+
 def tunneld_command() -> list[str]:
     cmd = [sys.executable, "-m", "pymobiledevice3", "remote", "tunneld"]
     if not is_windows() and not is_admin():
@@ -372,16 +511,43 @@ def wait_for_rsd(log_path: str, proc: subprocess.Popen, timeout: int) -> tuple[s
     return None
 
 
-def run_simulate_location(action: str, addr: str, port: str,
+def run_simulate_location(action: str, addr: str | None, port: str | None,
                           lat: float | None = None, lon: float | None = None) -> int:
     cmd = [
         sys.executable, "-m", "pymobiledevice3",
         "developer", "dvt", "simulate-location", action,
-        "--rsd", addr, port,
     ]
+    if addr is not None:
+        cmd += ["--rsd", addr, port]
     if action == "set":
         cmd += ["--", str(lat), str(lon)]
     return subprocess.run(cmd).returncode
+
+
+def run_without_tunneld(clear: bool, lat: float | None, lon: float | None) -> int:
+    """Windows 一般權限流程：由 pymobiledevice3 自行建立通道，不需要 tunneld。"""
+    action = "clear" if clear else "set"
+    if clear:
+        print("📍 清除模擬位置...")
+    else:
+        print("📍 設定模擬位置...")
+        print("   出現「Press ENTER to exit>」代表定位已生效，請到 iPhone 地圖確認。")
+        print("   ⚠️ 使用期間請保持 USB 連接並開著本視窗；要結束模擬時才按 Enter。")
+        print()
+    code = run_simulate_location(action, None, None, lat, lon)
+    if code != 0:
+        # 手機重新開機後需要重新掛載開發者映像檔，掛載後重試一次。
+        print("\n⚠️ 執行失敗，正在準備 iPhone 的開發者元件後重試（需要網路）...")
+        run_pmd3("mounter", "auto-mount", timeout=300)
+        code = run_simulate_location(action, None, None, lat, lon)
+    if code != 0:
+        print("❌ 操作失敗。請保持 iPhone 解鎖，重新開機 iPhone 後再試一次。")
+        print("   iOS 17.0 ~ 17.3 請改以系統管理員身分執行。")
+    elif clear:
+        print("✅ 模擬位置已清除")
+    else:
+        print("\n✅ 已結束模擬。若 iPhone 仍停在模擬位置，請執行清除（--clear）。")
+    return code
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -438,13 +604,15 @@ def main(argv: list[str] | None = None) -> int:
     print("🔍 正在檢查環境...")
     print(f"✅ Python {sys.version.split()[0]}（{sys.platform}）")
 
-    if is_windows() and not is_admin():
-        print("❌ Windows 需要系統管理員權限才能建立 tunnel。")
-        print("   請以系統管理員身分重新開啟 PowerShell / 命令提示字元後再執行。")
-        return 1
-
     if not ensure_pymobiledevice3(auto_install=not args.no_install):
         return 1
+    if is_windows():
+        try:
+            if not ensure_iphone_ready():
+                return 1
+        except KeyboardInterrupt:
+            print("\n已取消")
+            return 130
     print()
 
     if not args.clear:
@@ -452,6 +620,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"   Latitude : {latitude}")
         print(f"   Longitude: {longitude}")
         print()
+
+    if is_windows() and not is_admin():
+        try:
+            return run_without_tunneld(args.clear, latitude, longitude)
+        except KeyboardInterrupt:
+            print("\n已取消")
+            return 130
 
     log_fd, log_path = tempfile.mkstemp(prefix="tunneld_log_", suffix=".txt")
     os.close(log_fd)
@@ -468,8 +643,7 @@ def main(argv: list[str] | None = None) -> int:
             print("2. 已按下『信任此電腦』")
             print("3. 開發者模式已啟用")
             if is_windows():
-                print("4. 已安裝 Apple Devices / iTunes（USB 驅動程式）")
-                print("5. 目前是以系統管理員身分執行")
+                print("4. Apple Devices 已開啟，且看得到你的 iPhone")
             print("\n===== tunneld log =====")
             try:
                 with open(log_path, encoding="utf-8", errors="replace") as f:
@@ -492,6 +666,8 @@ def main(argv: list[str] | None = None) -> int:
             return code
 
         print("📍 設定模擬位置...")
+        if is_windows():
+            print("   出現「Press ENTER to exit>」代表定位已生效，要結束模擬時才按 Enter。")
         code = run_simulate_location("set", addr, port, latitude, longitude)
         if code != 0:
             print("❌ 模擬位置設定失敗")

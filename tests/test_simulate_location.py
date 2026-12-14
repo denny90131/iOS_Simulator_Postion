@@ -1,6 +1,8 @@
 import importlib.util
 import pathlib
+import types
 import unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location(
@@ -89,6 +91,82 @@ class GeocodeTest(unittest.TestCase):
     def test_prompt_quit(self):
         result = module.prompt_for_location(input_fn=lambda prompt="": "q")
         self.assertIsNone(result)
+
+
+class LauncherTest(unittest.TestCase):
+    def test_bat_files_are_ascii_only(self):
+        # 字碼頁 950 下，cmd 會把 UTF-8 中文行解析錯位而無法啟動
+        for path in (*ROOT.glob("*.bat"), *ROOT.glob("packaging/*.bat")):
+            self.assertTrue(path.read_bytes().isascii(), path.name)
+
+    def test_ps1_files_have_bom(self):
+        # Windows PowerShell 5.1 會把沒有 BOM 的 UTF-8 當成 ANSI，導致語法錯誤
+        for path in (*ROOT.glob("*.ps1"), *ROOT.glob("packaging/*.ps1")):
+            self.assertTrue(path.read_bytes().startswith(b"\xef\xbb\xbf"), path.name)
+
+
+class IphoneReadyTest(unittest.TestCase):
+    def setUp(self):
+        for target in ("builtins.print", "time.sleep"):
+            patcher = mock.patch(target)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def check(self, *, connected=True, statuses=(True,)):
+        with mock.patch.object(module, "ensure_usbmuxd", return_value=True), \
+             mock.patch.object(module, "is_iphone_connected", return_value=connected), \
+             mock.patch.object(module, "developer_mode_status", side_effect=list(statuses)), \
+             mock.patch.object(module, "run_pmd3") as run:
+            return module.ensure_iphone_ready(timeout=0), run
+
+    def test_ready(self):
+        self.assertTrue(self.check()[0])
+
+    def test_not_connected(self):
+        self.assertFalse(self.check(connected=False)[0])
+
+    def test_not_trusted(self):
+        self.assertFalse(self.check(statuses=(None, None))[0])
+
+    def test_trusted_while_waiting(self):
+        self.assertTrue(self.check(statuses=(None, True, True))[0])
+
+    def test_developer_mode_off_reveals_setting(self):
+        ready, run = self.check(statuses=(False,))
+        self.assertFalse(ready)
+        run.assert_called_once_with("amfi", "reveal-developer-mode")
+
+    def test_usbmux_list_parsing(self):
+        for stdout, expected in (
+            ('[{"ConnectionType": "USB"}]', True),
+            ('[{"ConnectionType": "Network"}]', False),
+            ("[]", False),
+            ("", False),
+        ):
+            with mock.patch.object(module, "run_pmd3",
+                                   return_value=types.SimpleNamespace(stdout=stdout)):
+                self.assertEqual(module.is_iphone_connected(), expected)
+
+
+class RunWithoutTunneldTest(unittest.TestCase):
+    def run_flow(self, codes, clear=False):
+        with mock.patch("builtins.print"), \
+             mock.patch.object(module, "run_simulate_location", side_effect=codes) as sim, \
+             mock.patch.object(module, "run_pmd3") as run:
+            return module.run_without_tunneld(clear, 25.0, 121.5), sim, run
+
+    def test_success_does_not_mount(self):
+        code, sim, run = self.run_flow([0])
+        self.assertEqual(code, 0)
+        sim.assert_called_once_with("set", None, None, 25.0, 121.5)
+        run.assert_not_called()
+
+    def test_mounts_and_retries_once(self):
+        code, sim, run = self.run_flow([1, 0], clear=True)
+        self.assertEqual((code, sim.call_count, run.call_count), (0, 2, 1))
+
+    def test_reports_failure_after_retry(self):
+        self.assertEqual(self.run_flow([1, 1])[0], 1)
 
 
 if __name__ == "__main__":

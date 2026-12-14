@@ -3,7 +3,7 @@ chcp 65001 >nul
 rem iOS GPS location simulator - Windows launcher
 rem Usage: simulate_location.bat LATITUDE LONGITUDE  (or an address / place name)
 rem Clear: simulate_location.bat --clear
-rem Run from an elevated (Administrator) PowerShell / Command Prompt.
+rem Administrator rights are only needed for iOS 17.0 - 17.3.
 rem Keep this file ASCII-only: cmd misparses UTF-8 text when started under code page 950.
 
 setlocal

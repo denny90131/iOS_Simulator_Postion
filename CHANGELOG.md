@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.3.0
+
+- 新增 Windows 安裝檔：內含 Python 與所有相依套件，安裝後從桌面圖示即可使用
+- Windows 一般權限即可執行，不再需要系統管理員身分（iOS 17.0 ~ 17.3 除外）
+- Windows 執行前逐項檢查 Apple Devices、USB 連線、信任狀態與開發者模式，缺少時提示並等待；自動開啟 Apple Devices，未安裝時協助安裝
+- 操作失敗時自動掛載開發者映像檔並重試一次
+- 設定定位前先說明 `Press ENTER to exit>` 的意義，避免使用者誤按而中斷模擬
+- 修正 `simulate_location.bat` 在繁中 Windows（字碼頁 950）出現 `< was unexpected at this time.` 而無法啟動
+- 修正 `install_windows.ps1` 在 Windows PowerShell 5.1 因編碼問題無法執行
+- 修正 winget 尚無 Python 3.15.3 時安裝中止，改從 python.org 下載官方安裝檔並驗證數位簽章
+- README 改為逐步教學，並更新常見問題
+
 ## v1.2.0
 
 - 新增地址輸入：直接輸入地址 / 地點名稱（或 `--address`），自動轉成經緯度後修改定位
